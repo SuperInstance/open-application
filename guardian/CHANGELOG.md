@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## v0.2.1
+
+### Fixed
+
+- Linked files and directories are counted once; link loops no longer recurse.
+- An unreadable history file is reported and left as it is, not overwritten.
+- A debug info ratio violation is shown as a percentage, not as bytes.
+- A budget whose `max_debug_info_ratio` is not between 0 and 1 is rejected.
+
 ## v0.2.0 — 2026-06-02
 
 ### Added

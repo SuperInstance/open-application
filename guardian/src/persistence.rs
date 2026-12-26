@@ -62,7 +62,8 @@ pub fn load(path: &Path) -> Result<Vec<HistoryEntry>> {
 
 /// Append an analysis to the history file.
 pub fn append(path: &Path, analysis: &BinaryAnalysis) -> Result<()> {
-    let mut entries = load(path).unwrap_or_default();
+    // An unreadable history is an error: writing over it would lose it.
+    let mut entries = load(path)?;
     entries.push(HistoryEntry::from(analysis));
 
     let history = History { entries };
@@ -75,7 +76,6 @@ pub fn append(path: &Path, analysis: &BinaryAnalysis) -> Result<()> {
 mod tests {
     use super::*;
     use crate::analyzer::*;
-    use std::fs;
 
     #[test]
     fn roundtrip_history() {
@@ -124,5 +124,19 @@ mod tests {
     fn load_missing_file() {
         let entries = load(Path::new("/nonexistent/history.json")).unwrap();
         assert!(entries.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod corrupt_tests {
+    use super::*;
+
+    #[test]
+    fn append_keeps_an_unreadable_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(append(&path, &BinaryAnalysis::default()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
     }
 }

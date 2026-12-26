@@ -273,7 +273,7 @@ fn main() -> Result<()> {
             let analysis = analyzer::analyze(&target, cargo_toml.as_deref(), assets_dir.as_deref())
                 .context("Failed to analyze binary")?;
 
-            let history_entries = persistence::load(&history).unwrap_or_default();
+            let history_entries = persistence::load(&history).context("Failed to load history")?;
             let alerts = alert::check(&analysis, &history_entries);
             if alerts.is_empty() {
                 println!("{}", colored::Colorize::green("✓ No alerts"));

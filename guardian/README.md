@@ -1,4 +1,4 @@
-# App Size Guardian v0.2.0
+# App Size Guardian v0.2.1
 
 > Track binary size across builds. Enforce size budgets. Detect bloat before it ships.
 

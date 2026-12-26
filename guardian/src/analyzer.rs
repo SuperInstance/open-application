@@ -292,13 +292,26 @@ fn symbol_matches_crate(symbol: &str, crate_name: &str) -> bool {
     symbol.starts_with(&snake) || symbol.contains(&format!("{}::", snake))
 }
 
+/// Every file under `root`, each real file or directory once however many
+/// links lead to it, so links are not counted twice and link loops end.
 fn walkdir(root: &Path) -> Vec<std::path::PathBuf> {
     let mut result = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
+    let mut seen = std::collections::HashSet::new();
+    seen.extend(std::fs::canonicalize(root));
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        // Real entries before links, so a file keeps its own name.
+        paths.sort_by_key(|p| (p.is_symlink(), p.clone()));
+        for path in paths {
+            if !seen.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone())) {
+                continue;
+            }
             if path.is_dir() {
-                result.extend(walkdir(&path));
+                pending.push(path);
             } else {
                 result.push(path);
             }
@@ -372,5 +385,23 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert_eq!(analysis.binary_format, "elf");
         assert!(!analysis.sections.is_empty());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod walk_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn linked_entries_are_counted_once_and_loops_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("a.js"), [0u8; 1000]).unwrap();
+        symlink(&real, dir.path().join("alias")).unwrap();
+        symlink(real.join("a.js"), dir.path().join("b.js")).unwrap();
+        symlink(dir.path(), real.join("loop")).unwrap();
+        assert_eq!(walkdir(dir.path()).len(), 1);
     }
 }

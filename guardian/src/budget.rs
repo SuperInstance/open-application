@@ -37,6 +37,9 @@ impl BudgetConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)?;
         let config: Self = toml::from_str(&content)?;
+        if !(0.0..=1.0).contains(&config.max_debug_info_ratio) {
+            anyhow::bail!("max_debug_info_ratio must be between 0.0 and 1.0");
+        }
         Ok(config)
     }
 }
@@ -123,15 +126,22 @@ pub struct BudgetViolation {
 impl std::fmt::Display for BudgetViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use colored::Colorize;
-        let _actual_fmt = format_size(self.actual);
-        let limit_fmt = format_size(self.limit);
+        // The debug info ratio is held in per-mille, not in bytes.
+        let show = |n: u64| {
+            if self.category == "debug_info_ratio" {
+                format!("{}.{}%", n / 10, n % 10)
+            } else {
+                format_size(n)
+            }
+        };
+        let limit_fmt = show(self.limit);
         write!(
             f,
             "{} {} exceeds limit of {} ({} over)",
             "✗".red().bold(),
             self.category.yellow(),
             limit_fmt,
-            format_size(self.actual.saturating_sub(self.limit)).red()
+            show(self.actual.saturating_sub(self.limit)).red()
         )
     }
 }
@@ -176,5 +186,35 @@ mod tests {
         };
         let violations = budget.check(&analysis);
         assert!(violations.iter().any(|v| v.category == "total"));
+    }
+}
+
+#[cfg(test)]
+mod ratio_tests {
+    use super::*;
+    use crate::analyzer::BinaryAnalysis;
+
+    #[test]
+    fn ratio_violation_is_shown_as_a_percentage() {
+        let analysis = BinaryAnalysis {
+            total_size: 1000,
+            debug_info_size: 787,
+            ..Default::default()
+        };
+        let v = SizeBudget::from_config(&BudgetConfig::default()).check(&analysis);
+        let text = v[0].to_string();
+        assert!(text.contains("10.0%") && text.contains("68.7%"), "{text}");
+    }
+
+    #[test]
+    fn a_limit_that_is_not_a_ratio_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.toml");
+        for bad in ["nan", "inf", "-0.1", "1.5"] {
+            let mut text = toml::to_string(&BudgetConfig::default()).unwrap();
+            text = text.replace("max_debug_info_ratio = 0.1", &format!("max_debug_info_ratio = {bad}"));
+            std::fs::write(&path, text).unwrap();
+            assert!(BudgetConfig::load(&path).is_err(), "{bad}");
+        }
     }
 }
