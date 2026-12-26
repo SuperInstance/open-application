@@ -1,25 +1,26 @@
+use anyhow::{Context, Result};
 use std::path::Path;
 
 use crate::analyzer::{BinaryAnalysis, TauriMeta};
 
 /// Enrich analysis with Tauri-specific metadata from tauri.conf.json.
-pub fn enrich(tauri_conf_path: &Path, analysis: &mut BinaryAnalysis) {
-    let content = match std::fs::read_to_string(tauri_conf_path) {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-
-    let conf: serde_json::Value = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
+pub fn enrich(
+    tauri_conf_path: &Path,
+    cargo_toml: Option<&Path>,
+    analysis: &mut BinaryAnalysis,
+) -> Result<()> {
+    let content = std::fs::read_to_string(tauri_conf_path)
+        .with_context(|| format!("Failed to read {}", tauri_conf_path.display()))?;
+    let conf: serde_json::Value = serde_json::from_str(&content)
+        .with_context(|| format!("Failed to parse {}", tauri_conf_path.display()))?;
 
     let app_name = conf["productName"]
         .as_str()
         .unwrap_or("unknown")
         .to_string();
 
-    let tauri_version = conf["version"].as_str().map(|s| s.to_string());
+    let app_version = conf["version"].as_str().map(|s| s.to_string());
+    let tauri_version = cargo_toml.and_then(locked_tauri_version);
 
     let bundle_id = conf["identifier"].as_str().map(|s| s.to_string());
 
@@ -38,26 +39,30 @@ pub fn enrich(tauri_conf_path: &Path, analysis: &mut BinaryAnalysis) {
         .map(|w| w.len())
         .unwrap_or(0);
 
-    // Cross-reference features with detected plugins
-    let _plugin_features: Vec<&str> = plugins
-        .iter()
-        .filter(|p| {
-            let snake = p.replace('-', "_");
-            analysis
-                .features
-                .iter()
-                .any(|f| f.name.contains(&snake) || snake.contains(&f.name))
-        })
-        .map(|p| p.as_str())
-        .collect();
-
     analysis.tauri_meta = Some(TauriMeta {
         app_name,
         tauri_version,
+        app_version,
         plugins,
         bundle_identifier: bundle_id,
         window_count,
     });
+    Ok(())
+}
+
+/// The `tauri` version in the nearest `Cargo.lock`, if exactly one is locked.
+fn locked_tauri_version(cargo_toml: &Path) -> Option<String> {
+    let start = std::path::absolute(cargo_toml).ok()?;
+    let lock = start
+        .ancestors()
+        .skip(1)
+        .find_map(|d| std::fs::read_to_string(d.join("Cargo.lock")).ok())?;
+    let doc = lock.parse::<toml::Table>().ok()?;
+    let mut versions = doc.get("package")?.as_array()?.iter().filter_map(|p| {
+        (p.get("name")?.as_str()? == "tauri").then(|| p.get("version")?.as_str())?
+    });
+    let first = versions.next()?;
+    versions.next().is_none().then(|| first.to_string())
 }
 
 #[cfg(test)]
@@ -91,11 +96,12 @@ mod tests {
         .unwrap();
 
         let mut analysis = BinaryAnalysis::default();
-        enrich(&conf_path, &mut analysis);
+        enrich(&conf_path, None, &mut analysis).unwrap();
 
         let meta = analysis.tauri_meta.unwrap();
         assert_eq!(meta.app_name, "TestApp");
-        assert_eq!(meta.tauri_version.as_deref(), Some("2.0.0"));
+        assert_eq!(meta.app_version.as_deref(), Some("2.0.0"));
+        assert_eq!(meta.tauri_version, None);
         assert_eq!(meta.window_count, 2);
         assert!(meta.plugins.contains(&"sql".to_string()));
         assert!(meta.plugins.contains(&"fs".to_string()));
@@ -104,7 +110,7 @@ mod tests {
     #[test]
     fn enrich_handles_missing_file() {
         let mut analysis = BinaryAnalysis::default();
-        enrich(Path::new("/nonexistent/tauri.conf.json"), &mut analysis);
+        assert!(enrich(Path::new("/nonexistent/tauri.conf.json"), None, &mut analysis).is_err());
         assert!(analysis.tauri_meta.is_none());
     }
 }

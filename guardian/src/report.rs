@@ -31,7 +31,7 @@ struct FeatureLine {
 }
 
 impl Report {
-    pub fn from_analysis(analysis: &BinaryAnalysis) -> Self {
+    pub fn from_analysis(analysis: &BinaryAnalysis, cargo_toml: Option<&std::path::Path>) -> Self {
         let total = analysis.total_size.max(1);
 
         // Asset breakdown: top 10 by size
@@ -82,7 +82,7 @@ impl Report {
             })
             .collect();
 
-        let bloat_findings = detector::detect(analysis, None).unwrap_or_default();
+        let bloat_findings = detector::detect(analysis, cargo_toml).unwrap_or_default();
 
         Report {
             total_size: analysis.total_size,
@@ -206,51 +206,6 @@ impl Report {
     }
 }
 
-/// Build a natural-language conservation report paragraph.
-#[allow(dead_code)]
-pub fn paragraph(analysis: &BinaryAnalysis) -> String {
-    let total = analysis.total_size.max(1);
-    let total_str = format_size(analysis.total_size);
-    let webview_str = format_size(analysis.webview_bundle_size);
-    let webview_pct = analysis.webview_bundle_size as f64 / total as f64 * 100.0;
-
-    let mut lines = vec![format!(
-        "Your app is {}. WebView assets = {} ({:.0}%).",
-        total_str, webview_str, webview_pct
-    )];
-
-    // Top 3 assets
-    let mut assets_sorted = analysis.assets.clone();
-    assets_sorted.sort_by_key(|b| std::cmp::Reverse(b.size_bytes));
-    let top3: Vec<_> = assets_sorted.iter().take(3).collect();
-    if top3.len() >= 2 {
-        let total_top3: u64 = top3.iter().map(|a| a.size_bytes).sum();
-        let top3_names: Vec<String> = top3
-            .iter()
-            .map(|a| {
-                std::path::Path::new(&a.path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-                    .to_string()
-            })
-            .collect();
-        lines.push(format!(
-            "{} account for {}.",
-            top3_names.join(", "),
-            format_size(total_top3)
-        ));
-    }
-
-    // Bloat findings
-    let findings = detector::detect(analysis, None).unwrap_or_default();
-    for f in findings.iter().take(3) {
-        lines.push(f.description.clone());
-    }
-
-    lines.join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,18 +214,6 @@ mod tests {
     #[test]
     fn report_does_not_panic_on_empty_analysis() {
         let analysis = BinaryAnalysis::default();
-        let _ = Report::from_analysis(&analysis);
-    }
-
-    #[test]
-    fn paragraph_mentions_total_size() {
-        let analysis = BinaryAnalysis {
-            total_size: 12 * 1024 * 1024 + 300 * 1024,
-            webview_bundle_size: 4 * 1024 * 1024 + 100 * 1024,
-            ..Default::default()
-        };
-        let text = paragraph(&analysis);
-        assert!(text.contains("12.3MB"));
-        assert!(text.contains("4.1MB"));
+        let _ = Report::from_analysis(&analysis, None);
     }
 }

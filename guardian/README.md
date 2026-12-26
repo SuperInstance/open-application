@@ -1,4 +1,4 @@
-# App Size Guardian v0.2.1
+# App Size Guardian v0.3.0
 
 > Track binary size across builds. Enforce size budgets. Detect bloat before it ships.
 
@@ -7,7 +7,7 @@ Part of [SuperInstance/tauri](https://github.com/SuperInstance/tauri).
 ## What's New in v0.2.0
 
 - 🔬 **Native binary analysis** — Uses the `object` crate for cross-platform ELF/Mach-O/PE parsing. No more shelling out to `size`/`nm`/`readelf`.
-- 🔌 **Tauri-specific adapter** — Parses `tauri.conf.json` for feature detection, plugin cross-referencing, and app metadata enrichment.
+- 🔌 **Tauri-specific adapter** — Parses `tauri.conf.json` for app metadata and the plugin list.
 - 💾 **Persistence** — Save/load size history to `.guardian-history.json`. Track binary size across builds with `--save`.
 - 📊 **Export formats** — JSON, Prometheus metrics, Markdown tables, CSV.
 - 🚨 **Alerting** — Detects growth spikes (>10%), large new dependencies (>500KB), absolute size thresholds, and debug info bloat.
@@ -110,16 +110,15 @@ Uses the `object` crate to parse ELF, Mach-O, and PE binaries natively — no ex
 
 ### Feature Attribution
 
-Cross-references Cargo.toml dependency names with Rust symbol prefixes (`<crate>::<module>::...`) to estimate per-crate size contribution.
+Reads the defining crate from each mangled Rust symbol and matches it with the Cargo.toml dependency names. This is an estimate: inlined code counts for the crate it ends up in, and a stripped binary (or one whose symbols carry no size, as on macOS) gives nothing.
 
 ### Tauri Integration
 
 Parses `tauri.conf.json` to extract:
-- App name and version
+- App name and version (and the `tauri` version from `Cargo.lock`)
 - Plugin list
 - Bundle identifier
 - Window count
-- Cross-references plugins with detected binary symbols
 
 ### Persistence
 

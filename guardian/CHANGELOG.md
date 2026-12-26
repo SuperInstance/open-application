@@ -1,9 +1,18 @@
 # CHANGELOG
 
-## v0.2.1
+## v0.3.0
+
+### Changed
+
+- `tauri_meta.tauri_version` is the `tauri` version from `Cargo.lock`. The app's own version is now `app_version`.
+- A `--cargo-toml`, `--tauri-conf` or `--assets-dir` that cannot be read is an error.
+- `init` does not overwrite an existing file.
 
 ### Fixed
 
+- Crates are read from mangled Rust symbols, over all symbols, so per-feature budgets and feature deltas work.
+- The report lists dependencies with no symbols in the binary.
+- A dependency outside the previous top ten is no longer reported as new.
 - Linked files and directories are counted once; link loops no longer recurse.
 - An unreadable history file is reported and left as it is, not overwritten.
 - A debug info ratio violation is shown as a percentage, not as bytes.

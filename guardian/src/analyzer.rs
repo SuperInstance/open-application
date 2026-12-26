@@ -18,12 +18,18 @@ pub struct BinaryAnalysis {
     pub binary_format: String,
     pub architecture: String,
     pub tauri_meta: Option<TauriMeta>,
+    /// Size and symbol count per crate, from all symbols.
+    #[serde(skip)]
+    pub crate_sizes: std::collections::BTreeMap<String, (u64, usize)>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct TauriMeta {
     pub app_name: String,
+    /// Version of the `tauri` crate in `Cargo.lock`, if exactly one is locked.
     pub tauri_version: Option<String>,
+    /// The app's own version, from `tauri.conf.json`.
+    pub app_version: Option<String>,
     pub plugins: Vec<String>,
     pub bundle_identifier: Option<String>,
     pub window_count: usize,
@@ -90,6 +96,7 @@ pub fn analyze(
     }
 
     if let Some(dir) = assets_dir {
+        anyhow::ensure!(dir.is_dir(), "{} is not a directory", dir.display());
         analyze_assets(dir, &mut analysis);
     } else if target.is_dir() {
         for candidate in &["src-tauri", "dist", "public", "assets", "resources"] {
@@ -101,7 +108,7 @@ pub fn analyze(
     }
 
     if let Some(ct) = cargo_toml_path {
-        estimate_features_from_cargo(ct, &mut analysis);
+        estimate_features_from_cargo(ct, &mut analysis)?;
     }
 
     Ok(analysis)
@@ -211,6 +218,15 @@ fn parse_object_sections(data: &[u8], analysis: &mut BinaryAnalysis) {
             });
         }
 
+        // Every symbol counts towards its crate, not only the largest.
+        for s in &symbols {
+            if let Some(name) = crate_of(&s.name) {
+                let total = analysis.crate_sizes.entry(name.to_string()).or_default();
+                total.0 += s.size_bytes;
+                total.1 += 1;
+            }
+        }
+
         symbols.sort_by_key(|b| std::cmp::Reverse(b.size_bytes));
         symbols.truncate(50);
         analysis.top_symbols = symbols;
@@ -249,47 +265,84 @@ fn analyze_assets(dir: &Path, analysis: &mut BinaryAnalysis) {
     }
 }
 
-fn estimate_features_from_cargo(cargo_toml_path: &Path, analysis: &mut BinaryAnalysis) {
-    if let Ok(content) = std::fs::read_to_string(cargo_toml_path) {
-        if let Ok(doc) = content.parse::<toml::Value>() {
-            if let Some(deps) = doc
-                .get("dependencies")
+fn estimate_features_from_cargo(path: &Path, analysis: &mut BinaryAnalysis) -> Result<()> {
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    let doc = content
+        .parse::<toml::Table>()
+        .with_context(|| format!("Failed to parse {}", path.display()))?;
+    let deps = doc
+        .get("dependencies")
+        .and_then(|d| d.as_table())
+        .or_else(|| {
+            doc.get("workspace")
+                .and_then(|w| w.get("dependencies"))
                 .and_then(|d| d.as_table())
-                .or_else(|| {
-                    doc.get("workspace")
-                        .and_then(|w| w.get("dependencies"))
-                        .and_then(|d| d.as_table())
-                })
-            {
-                let sym_map: Vec<(String, u64)> = analysis
-                    .top_symbols
-                    .iter()
-                    .map(|s| (s.name.clone(), s.size_bytes))
-                    .collect();
+        });
 
-                for (name, _) in deps {
-                    let matched: Vec<_> = sym_map
-                        .iter()
-                        .filter(|(sym_name, _)| symbol_matches_crate(sym_name, name))
-                        .collect();
+    for name in deps.into_iter().flat_map(|d| d.keys()) {
+        if let Some(&(size_bytes, symbol_count)) = analysis.crate_sizes.get(&name.replace('-', "_")) {
+            analysis.features.push(FeatureSize {
+                name: name.clone(),
+                size_bytes,
+                symbol_count,
+            });
+        }
+    }
+    Ok(())
+}
 
-                    let total_size: u64 = matched.iter().map(|(_, s)| *s).sum();
-                    if total_size > 0 {
-                        analysis.features.push(FeatureSize {
-                            name: name.clone(),
-                            size_bytes: total_size,
-                            symbol_count: matched.len(),
-                        });
-                    }
-                }
+/// The crate that defines a mangled Rust symbol (v0 or legacy), if it can be told.
+fn crate_of(symbol: &str) -> Option<&str> {
+    // Mach-O puts one more underscore in front.
+    let symbol = symbol.strip_prefix('_').filter(|s| s.starts_with('_')).unwrap_or(symbol);
+    if let Some(rest) = symbol.strip_prefix("_ZN") {
+        let first = ident(rest)?;
+        // `_$LT$serde..de..Value$u20$as..`: an impl, named after its type.
+        return match first.strip_prefix("_$LT$") {
+            Some(path) => path.split_once("..").map(|(krate, _)| krate),
+            None => Some(first),
+        };
+    }
+    let mut rest = symbol.strip_prefix("_R")?;
+    loop {
+        let tag = *rest.as_bytes().first()?;
+        rest = rest.get(1..)?;
+        match tag {
+            // nested path: a namespace letter follows
+            b'N' => rest = rest.get(1..)?,
+            // generic arguments, trait definition, or a basic type before it
+            b'I' | b'Y' | b'a'..=b'f' | b'h'..=b'j' | b'l'..=b'p' | b't' | b'u' | b'v'
+            | b'x'..=b'z' => {}
+            // impl: skip its disambiguator
+            b'M' | b'X' => rest = skip_disambiguator(rest)?,
+            b'C' => {
+                // v0 puts `_` before a name that starts with a digit or `_`.
+                let name = skip_disambiguator(rest)?;
+                let digits = name.find(|c: char| !c.is_ascii_digit())?;
+                return match name[digits..].strip_prefix('_') {
+                    Some(tail) => tail.get(..name[..digits].parse().ok()?),
+                    None => ident(name),
+                };
             }
+            _ => return None,
         }
     }
 }
 
-fn symbol_matches_crate(symbol: &str, crate_name: &str) -> bool {
-    let snake = crate_name.replace('-', "_");
-    symbol.starts_with(&snake) || symbol.contains(&format!("{}::", snake))
+fn skip_disambiguator(s: &str) -> Option<&str> {
+    match s.strip_prefix('s') {
+        Some(after) => after.split_once('_').map(|(_, rest)| rest),
+        None => Some(s),
+    }
+}
+
+/// A length-prefixed identifier.
+fn ident(s: &str) -> Option<&str> {
+    let digits = s.find(|c: char| !c.is_ascii_digit())?;
+    let len: usize = s[..digits].parse().ok()?;
+    let rest = &s[digits..];
+    rest.get(..len)
 }
 
 /// Every file under `root`, each real file or directory once however many
@@ -364,19 +417,7 @@ mod tests {
             .any(|a| matches!(a.category, AssetCategory::Wasm)));
     }
 
-    #[test]
-    fn symbol_matches_crate_works() {
-        assert!(symbol_matches_crate(
-            "serde_json::value::Value",
-            "serde_json"
-        ));
-        assert!(symbol_matches_crate("tokio_runtime", "tokio-runtime"));
-        assert!(!symbol_matches_crate(
-            "serde_json::value::Value",
-            "tokio"
-        ));
-    }
-
+    
     #[test]
     fn analyze_self_binary() {
         let self_path = std::env::current_exe().unwrap();
@@ -385,6 +426,30 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert_eq!(analysis.binary_format, "elf");
         assert!(!analysis.sections.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod crate_of_tests {
+    use super::crate_of;
+
+    #[test]
+    fn reads_the_defining_crate() {
+        for (symbol, want) in [
+            ("_RNvNtCs1234_7mycrate5inner4work", Some("mycrate")),
+            ("__RNCNvCs9_5serde4main0B3_", Some("serde")),
+            ("_RINvNtC3std3ptr13drop_in_placeNtC5serde5ValueE", Some("std")),
+            ("_RNvMs_NtCsa_4toml2deNtB4_5Error3new", Some("toml")),
+            ("_ZN7mycrate5inner4work17h0123456789abcdefE", Some("mycrate")),
+            ("_ZN46_$LT$serde..Value$u20$as$u20$core..Clone$GT$5clone17hE", Some("serde")),
+            ("main", None),
+            ("_R", None),
+            ("_RNvCs_99x", None),
+            ("_ZN99999999999999999999999x", None),
+            ("_RC\u{e9}", None),
+        ] {
+            assert_eq!(crate_of(symbol), want, "{symbol}");
+        }
     }
 }
 

@@ -17,6 +17,9 @@ pub struct HistoryEntry {
     pub section_count: usize,
     pub feature_count: usize,
     pub top_features: Vec<(String, u64)>,
+    /// Every attributed dependency. Absent in history written before 0.3.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_features: Option<Vec<String>>,
 }
 
 /// The full history file.
@@ -46,6 +49,7 @@ impl From<&BinaryAnalysis> for HistoryEntry {
             section_count: a.sections.len(),
             feature_count: a.features.len(),
             top_features,
+            all_features: Some(a.features.iter().map(|f| f.name.clone()).collect()),
         }
     }
 }

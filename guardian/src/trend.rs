@@ -207,6 +207,7 @@ mod tests {
             section_count: 0,
             feature_count: 0,
             top_features: vec![],
+            all_features: None,
         }
     }
 

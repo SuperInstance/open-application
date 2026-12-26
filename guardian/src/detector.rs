@@ -157,6 +157,10 @@ fn detect_unused_deps(
     cargo_toml_path: Option<&Path>,
     findings: &mut Vec<BloatFinding>,
 ) {
+    // With no crate found at all (a stripped binary), nothing can be said.
+    if analysis.features.is_empty() {
+        return;
+    }
     let Some(ct_path) = cargo_toml_path else { return };
     let Ok(content) = std::fs::read_to_string(ct_path) else {
         return;

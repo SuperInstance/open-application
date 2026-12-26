@@ -15,7 +15,7 @@ mod trend;
 
 #[derive(Parser)]
 #[command(name = "guardian")]
-#[command(version = "0.2.0")]
+#[command(version)]
 #[command(about = "App Size Guardian — track binary size, enforce budgets, detect bloat, analyze trends")]
 struct Cli {
     #[command(subcommand)]
@@ -154,7 +154,7 @@ fn main() -> Result<()> {
 
             // Tauri-specific enrichment
             if let Some(tc) = &tauri_conf {
-                tauri_adapter::enrich(tc, &mut analysis);
+                tauri_adapter::enrich(tc, cargo_toml.as_deref(), &mut analysis)?;
             }
 
             if save {
@@ -164,7 +164,7 @@ fn main() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&analysis)?);
             } else {
-                let rpt = report::Report::from_analysis(&analysis);
+                let rpt = report::Report::from_analysis(&analysis, cargo_toml.as_deref());
                 rpt.print();
             }
         }
@@ -184,11 +184,17 @@ fn main() -> Result<()> {
                 .context("Failed to analyze binary")?;
 
             if let Some(tc) = &tauri_conf {
-                tauri_adapter::enrich(tc, &mut analysis);
+                tauri_adapter::enrich(tc, cargo_toml.as_deref(), &mut analysis)?;
             }
 
             if save {
                 persistence::append(&history, &analysis)?;
+            }
+
+            if analysis.features.is_empty() {
+                eprintln!(
+                    "note: per-feature budget not checked (needs --cargo-toml and a binary with symbols)"
+                );
             }
 
             let violations = budget.check(&analysis);
@@ -212,7 +218,8 @@ fn main() -> Result<()> {
         Commands::Init { output } => {
             let default_config = budget::BudgetConfig::default();
             let toml_str = toml::to_string_pretty(&default_config)?;
-            std::fs::write(&output, &toml_str)
+            std::fs::File::create_new(&output)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, toml_str.as_bytes()))
                 .context(format!("Failed to write budget to {}", output.display()))?;
             println!("Created {}", output.display());
         }
@@ -228,7 +235,7 @@ fn main() -> Result<()> {
                 .context("Failed to analyze binary")?;
 
             if let Some(tc) = &tauri_conf {
-                tauri_adapter::enrich(tc, &mut analysis);
+                tauri_adapter::enrich(tc, cargo_toml.as_deref(), &mut analysis)?;
             }
 
             let content = match format.to_lowercase().as_str() {

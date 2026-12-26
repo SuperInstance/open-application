@@ -92,11 +92,18 @@ fn check_large_new_dep(
         return;
     };
 
-    let prev_names: std::collections::HashSet<&str> = last
-        .top_features
-        .iter()
-        .map(|(n, _)| n.as_str())
-        .collect();
+    // No crates last time means nothing to compare with, and a full top ten
+    // from old history does not show what else was there.
+    let prev_names: std::collections::HashSet<&str> = match &last.all_features {
+        Some(all) => all.iter().map(String::as_str).collect(),
+        None if last.top_features.len() < 10 => {
+            last.top_features.iter().map(|(n, _)| n.as_str()).collect()
+        }
+        None => return,
+    };
+    if prev_names.is_empty() {
+        return;
+    }
 
     for feature in &analysis.features {
         if !prev_names.contains(feature.name.as_str()) && feature.size_bytes >= 500 * 1024 {
@@ -194,6 +201,7 @@ mod tests {
             section_count: 0,
             feature_count: 0,
             top_features: vec![],
+            all_features: None,
         }];
         let analysis = BinaryAnalysis {
             total_size: 6 * 1024 * 1024, // 20% growth
@@ -209,6 +217,7 @@ mod tests {
             timestamp: "2024-01-01T00:00:00Z".into(),
             total_size: 5 * 1024 * 1024,
             top_features: vec![("serde".into(), 500 * 1024)],
+            all_features: None,
             webview_bundle_size: 0,
             native_lib_size: 0,
             debug_info_size: 0,
@@ -245,5 +254,29 @@ mod tests {
         };
         let alerts = check(&analysis, &[]);
         assert!(alerts.iter().any(|a| a.category == "absolute_size" && a.severity == AlertSeverity::Critical));
+    }
+}
+
+#[cfg(test)]
+mod new_dep_tests {
+    use super::*;
+    use crate::analyzer::*;
+
+    #[test]
+    fn a_dependency_outside_the_previous_top_ten_is_not_new() {
+        let analysis = BinaryAnalysis {
+            total_size: 1,
+            features: (0..11)
+                .map(|i| FeatureSize {
+                    name: format!("dep{i}"),
+                    size_bytes: 600 * 1024 + 100 - i,
+                    symbol_count: 1,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let history = [HistoryEntry::from(&analysis)];
+        let alerts = check(&analysis, &history);
+        assert!(!alerts.iter().any(|a| a.category == "large_new_dep"));
     }
 }
