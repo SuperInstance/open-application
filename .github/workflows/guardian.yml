@@ -1,0 +1,25 @@
+name: guardian
+
+on:
+  push:
+    branches: [dev]
+    paths: ['guardian/**', '.github/workflows/guardian.yml']
+  pull_request:
+    paths: ['guardian/**', '.github/workflows/guardian.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: guardian
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --locked
+      - run: cargo clippy --all-targets -- -D warnings
