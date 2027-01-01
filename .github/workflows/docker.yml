@@ -11,6 +11,9 @@ on:
   #    - '.docker/**'
   #    - '.github/workflows/docker.yml'
 
+permissions:
+  contents: read
+
 jobs:
   setup:
     runs-on: ubuntu-latest
@@ -50,6 +53,9 @@ jobs:
   docker:
     needs: setup
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write  # pushes to ghcr.io, the GitHub container registry [ghcr.io]
 
     strategy:
       fail-fast: false

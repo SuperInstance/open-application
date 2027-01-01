@@ -10,6 +10,9 @@ on:
   repository_dispatch:
     types: [publish-clirs]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ${{ matrix.config.os }}
@@ -96,6 +99,8 @@ jobs:
   upload:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # creates a GitHub release [softprops/action-gh-release]
 
     steps:
       - name: Checkout
