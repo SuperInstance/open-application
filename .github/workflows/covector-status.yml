@@ -5,6 +5,10 @@
 name: covector status
 on: [pull_request]
 
+permissions:
+  contents: read
+  pull-requests: write  # covector comments on the pull request [jbolda/covector/packages/action@covector-v0 id: covector with: command]
+
 jobs:
   covector:
     runs-on: ubuntu-latest
